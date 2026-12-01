@@ -1,0 +1,174 @@
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4"><Meta name="ExplicitAutoJoints">true</Meta><Item class="Script" referent="RBX1"><Properties><string name="Name">UpgradeHandler</string><ProtectedString name="Source"><![CDATA[local Players = game:GetService("Players")
+local ServerStorage = game:GetService("ServerStorage")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+local Capacity = require(ServerStorage:WaitForChild("PetCapacity"))
+local NumberFormat = require(ReplicatedStorage:WaitForChild("NumberFormat"))
+
+local BasesFolder = workspace:WaitForChild("Bases")
+
+-- SETTINGS
+local UPGRADE_PART_NAME = "UpgradePart"
+local UPGRADE_LABEL_NAME = "UpgradeLabel"  -- your own TextLabel inside the UpgradePart (optional)
+local AUTO_CREATE = true                   -- true = make a simple label / ClickDetector if you did not add your own
+local FLASH_PART = true                    -- green/red flash on the part when clicked
+
+local labels = {} -- [base] = TextLabel
+local busy = {}
+
+local function getOwner(base)
+    local userId = base:GetAttribute("OwnerUserId")
+    return userId and Players:GetPlayerByUserId(userId)
+end
+
+-- Label text, example:
+--   Upgrade Pet Capacity
+--   3/3 → 3/4
+--   $500
+local function refreshLabel(base)
+    local label = labels[base]
+    if not label then return end
+
+    local owner = getOwner(base)
+
+    if not owner then
+        label.Text = "Unclaimed Base"
+        return
+    end
+
+    local capacity = Capacity.get(owner)
+    local placed = owner:GetAttribute("PlacedPets") or 0
+
+    if capacity >= Capacity.MAX then
+        label.Text = "Pet Capacity MAX\n" .. placed .. "/" .. capacity
+    else
+        label.Text = "Upgrade Pet Capacity\n"
+            .. placed .. "/" .. capacity .. " → " .. placed .. "/" .. (capacity + 1)
+            .. "\n$" .. NumberFormat.format(Capacity.upgradeCost(capacity))
+    end
+end
+
+local function flashPart(part, color)
+    if not FLASH_PART or busy[part] then return end
+    busy[part] = true
+
+    local original = part.Color
+
+    TweenService:Create(part, TweenInfo.new(0.1), {Color = color}):Play()
+    task.wait(0.15)
+    TweenService:Create(part, TweenInfo.new(0.25), {Color = original}):Play()
+    task.wait(0.25)
+
+    busy[part] = nil
+end
+
+-- Simple sign above the part (only used when you did not add your own UpgradeLabel)
+local function createLabel(part)
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "UpgradeBillboard"
+    billboard.Size = UDim2.new(0, 260, 0, 110)
+    billboard.StudsOffset = Vector3.new(0, part.Size.Y / 2 + 3.5, 0)
+    billboard.AlwaysOnTop = true
+    billboard.Adornee = part
+    billboard.Parent = part
+
+    local label = Instance.new("TextLabel")
+    label.Name = UPGRADE_LABEL_NAME
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
+    label.BackgroundTransparency = 0.25
+    label.Font = Enum.Font.GothamBold
+    label.TextScaled = true
+    label.TextColor3 = Color3.fromRGB(255, 220, 90)
+    label.Parent = billboard
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 14)
+    corner.Parent = label
+
+    return label
+end
+
+local function setupUpgradePart(base, part)
+    -- ClickDetector: yours, or an automatic one
+    local detector = part:FindFirstChildWhichIsA("ClickDetector", true)
+
+    if not detector then
+        if AUTO_CREATE then
+            detector = Instance.new("ClickDetector")
+            detector.MaxActivationDistance = 25
+            detector.Parent = part
+        else
+            warn("UpgradeHandler: add a ClickDetector inside " .. part:GetFullName())
+            return
+        end
+    end
+
+    -- Label: yours (named UpgradeLabel), or an automatic one
+    local label = part:FindFirstChild(UPGRADE_LABEL_NAME, true)
+
+    if not (label and (label:IsA("TextLabel") or label:IsA("TextButton"))) then
+        label = AUTO_CREATE and createLabel(part) or nil
+    end
+
+    if label then
+        labels[base] = label
+    end
+
+    detector.MouseClick:Connect(function(player)
+        if base:GetAttribute("OwnerUserId") ~= player.UserId then return end
+
+        local capacity = Capacity.get(player)
+        if capacity >= Capacity.MAX then return end
+
+        local cost = Capacity.upgradeCost(capacity)
+        local money = player:FindFirstChild("MoneyAmount")
+
+        if not money then return end
+
+        if money.Value < cost then
+            task.spawn(flashPart, part, Color3.fromRGB(220, 60, 60))
+            return
+        end
+
+        money.Value -= cost
+        player:SetAttribute("PetCapacity", capacity + 1)
+
+        refreshLabel(base)
+        task.spawn(flashPart, part, Color3.fromRGB(70, 220, 100))
+    end)
+
+    refreshLabel(base)
+end
+
+local function setupBase(base)
+    for _, object in ipairs(base:GetDescendants()) do
+        if object:IsA("BasePart") then
+            local cleaned = (object.Name:gsub("%s+", "")):lower()
+
+            if cleaned == UPGRADE_PART_NAME:lower() then
+                setupUpgradePart(base, object)
+                break
+            end
+        end
+    end
+end
+
+for _, base in ipairs(BasesFolder:GetChildren()) do
+    setupBase(base)
+end
+
+BasesFolder.ChildAdded:Connect(setupBase)
+
+-- keep the labels up to date (placed pets, new owner, capacity changes)
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+
+        for base in pairs(labels) do
+            refreshLabel(base)
+        end
+    end
+end)
+]]></ProtectedString></Properties></Item></roblox>
